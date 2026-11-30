@@ -176,7 +176,7 @@ td:last-child,th:last-child{text-align:right}
     <input type="range" id="sens" min="15" max="90" value="35">
   </div>
   <div class="card">
-    <label class="chk"><input type="checkbox" id="micOn"> Mikrofonla ses denetimi</label>
+    <label class="chk"><input type="checkbox" id="micOn" checked> Mikrofonla ses denetimi (puan için gerekli)</label>
     <p class="sub" id="micInfo" style="margin:4px 0 0">Açınca bir şey söyle; duyulan burada görünür.</p>
     <div class="heard hide" id="micHeard">Duyulan: …</div>
   </div>
@@ -284,10 +284,16 @@ function lev(a,b){
   return prev[n];
 }
 // Dizedeki sözcüklerin ne kadarı duyulan metinde geçiyor (0..1)
+// Konuşma tanımanın sık yaptığı harf farklarını yok say (ş/s, ı/i, ğ/g, ç/c, ö/o, ü/u)
+function katla(s){ return s.replace(/ç/g,"c").replace(/ğ/g,"g").replace(/ı/g,"i").replace(/ö/g,"o").replace(/ş/g,"s").replace(/ü/g,"u"); }
 function eslesme(dize, duyulan){
-  const hedef=kelimeler(dize), soz=kelimeler(duyulan); if(!hedef.length) return 0;
+  const hedef=kelimeler(dize).map(katla), soz=kelimeler(duyulan).map(katla); if(!hedef.length) return 0;
+  const bitisik = soz.join("");                       // "yayla lara" / "yaylalara" farkı için
   let ok=0;
-  for(const h of hedef){ const tol = h.length>5 ? 2 : h.length>2 ? 1 : 0; if(soz.some(w => lev(h,w)<=tol)) ok++; }
+  for(const h of hedef){
+    const tol = h.length>5 ? 2 : h.length>2 ? 1 : 0;
+    if(soz.some(w => lev(h,w)<=tol) || (h.length>3 && bitisik.includes(h))) ok++;
+  }
   return ok/hedef.length;
 }
 // Doğaçlama dizenin ses dökümünü değerlendir
@@ -769,15 +775,20 @@ function drawOverlay(touch){
 
 // ---------- Mikrofon: konuşmayı yazıya çevirme (Web Speech API, tr-TR) ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const mic = { on:false, rec:null, active:false, carried:"", text:"", lastT:0 };
+const mic = { on:false, rec:null, active:false, carried:"", text:"", alts:"", carriedAlts:"", lastT:0 };
 function micSpawn(){
-  const r = new SR(); r.lang="tr-TR"; r.continuous=true; r.interimResults=true;
-  let sessionFinal="";
+  const r = new SR(); r.lang="tr-TR"; r.continuous=true; r.interimResults=true; r.maxAlternatives=3;
+  let sessionFinal="", sessionAlts="";
   r.onresult = e => {
-    let fin="", int="";
-    for(let i=0;i<e.results.length;i++){ const t=e.results[i][0].transcript; if(e.results[i].isFinal) fin+=t+" "; else int+=t+" "; }
-    sessionFinal = fin;
+    let fin="", int="", alts="";
+    for(let i=0;i<e.results.length;i++){
+      const res=e.results[i], t=res[0].transcript;
+      if(res.isFinal) fin+=t+" "; else int+=t+" ";
+      for(let k=0;k<res.length;k++) alts+=res[k].transcript+" ";   // tanıyıcının bütün tahminleri
+    }
+    sessionFinal = fin; sessionAlts = alts;
     mic.text = (mic.carried+" "+fin+" "+int).replace(/\s+/g," ").trim();
+    mic.alts = (mic.carriedAlts+" "+alts).replace(/\s+/g," ").trim();
     mic.lastT = performance.now();
   };
   r.onerror = e => {
@@ -789,6 +800,7 @@ function micSpawn(){
   r.onend = () => {
     if(mic.rec!==r) return;
     mic.carried = (mic.carried+" "+sessionFinal).trim();
+    mic.carriedAlts = (mic.carriedAlts+" "+sessionAlts).trim();
     if(mic.active && mic.on){ try{ micSpawn(); }catch(e){} }
   };
   mic.rec = r;
@@ -796,18 +808,20 @@ function micSpawn(){
 }
 function micStart(){
   if(!mic.on || !SR) return;
-  micStop(); mic.carried=""; mic.text=""; mic.lastT=performance.now(); mic.active=true; micSpawn();
+  micStop(); mic.carried=""; mic.text=""; mic.alts=""; mic.carriedAlts=""; mic.lastT=performance.now(); mic.active=true; micSpawn();
 }
 function micStop(){
   mic.active=false; const r=mic.rec; mic.rec=null;
   if(r){ try{ r.abort(); }catch(e){} }
 }
 function micKullan(){ return mic.on && !!SR && !det.demo; }
-if(!SR){ $("micOn").disabled=true; $("micInfo").textContent="Bu tarayıcı konuşma tanımayı desteklemiyor (Chrome önerilir). Ses denetimi kapalı; ağız hareketi sayılır."; }
+if(!SR){ $("micOn").checked=false; $("micOn").disabled=true; $("micInfo").textContent="Bu tarayıcı konuşma tanımayı desteklemiyor (Chrome önerilir). Oyun antrenman modunda oynanır: puan verilmez."; }
+else { mic.on = true; $("micHeard").classList.remove("hide"); }
 $("micOn").addEventListener("change", e => {
   mic.on = e.target.checked;
   $("micHeard").classList.toggle("hide", !mic.on);
-  if(mic.on){ $("micInfo").textContent="Bir şey söyle; duyulan aşağıda görünür. İnternet gerekir."; micStart(); } else micStop();
+  if(mic.on){ $("micInfo").textContent="Bir şey söyle; duyulan aşağıda görünür. İnternet gerekir."; micStart(); }
+  else { micStop(); $("micInfo").textContent="Mikrofon kapalı: oyun antrenman modunda oynanır, puan verilmez ve tabloya yazılmaz."; }
 });
 
 // ---------- Ses efektleri ve seslendirme ----------
@@ -826,7 +840,7 @@ function sus(){ try{ speechSynthesis.cancel(); }catch(e){} }
 
 // ---------- Oyun durumu ----------
 const game = { phase:"idle", mode:"solo", players:[], turns:0, totalTurns:0, queue:[], line:"", hece:0, dogac:false,
-  target:1, activity:0, prog:0, timeLeft:0, timeMax:1, armT:0, closedFrames:0, prev:null, waitT:0, config:null,
+  target:1, activity:0, prog:0, cyc:0, sawClose:false, cycHigh:false, cycLo:1, cycHi:0, readT:0, timeLeft:0, timeMax:1, armT:0, closedFrames:0, prev:null, waitT:0, config:null,
   practice:false, demoTouch:false, finishReq:false };
 
 function newPlayer(name, isAI){ return { name, isAI:!!isAI, lives:3, score:0, streak:0, maxStreak:0, done:0 }; }
@@ -873,9 +887,9 @@ function nextTurn(){
   const sesli = micKullan();
   game.dogac = dogac;
   game.hece = dogac ? 11 : heceSay(item);
-  game.target = game.hece * 0.05;
+  game.target = Math.max(2, Math.round(game.hece * 0.5));   // mikrofonsuz: gereken hece benzeri açılıp kapanma sayısı
   game.timeMax = dogac ? 22 : game.hece*0.7 + (sesli ? 7 : 4);
-  game.timeLeft = game.timeMax; game.activity = 0; game.armT = 0; game.closedFrames = 0; game.prev = null;
+  game.timeLeft = game.timeMax; game.activity = 0; game.cyc = 0; game.sawClose = false; game.cycHigh = false; game.cycLo = 1; game.cycHi = 0; game.readT = 0; game.armT = 0; game.closedFrames = 0; game.prev = null;
   $("dize").innerHTML = dogac ? "Ayak: <b style='color:var(--gold);margin-left:8px'>" + esc(item) + "</b>" : esc(item);
   $("tag").textContent = dogac ? "Bu sözcüğün geçtiği 11'li bir dize söyle" : game.hece + " hece";
   $("readLbl").textContent = sesli ? (dogac ? "Söylenen" : "Dizeyle eşleşme") : "Okuma";
@@ -888,7 +902,8 @@ function nextTurn(){
 function renderHud(){
   const p = game.mode==="ai" ? game.players[0] : cur();
   const tur = "tur " + Math.min(Math.floor(game.turns/2)+1, 5) + "/5";
-  if(game.mode==="solo") $("who").textContent = (game.practice ? "Deneme" : LEVEL_NAME[game.config.level]) + " · " + Math.min(game.turns+1, game.totalTurns) + "/" + game.totalTurns;
+  if(game.antrenman) $("who").textContent = "Antrenman · puan yok";
+  else if(game.mode==="solo") $("who").textContent = (game.practice ? "Deneme" : LEVEL_NAME[game.config.level]) + " · " + Math.min(game.turns+1, game.totalTurns) + "/" + game.totalTurns;
   else if(game.mode==="duel") $("who").textContent = p.name + " · " + tur;
   else $("who").textContent = (cur().isAI ? AI_NAME : p.name) + " söylüyor · " + tur;
   $("hearts").innerHTML = "♥".repeat(Math.max(p.lives,0)) + "<s>" + "♥".repeat(3-Math.max(p.lives,0)) + "</s>";
@@ -903,26 +918,35 @@ function finishLine(result, info){
   if(result==="ok"){
     p.streak++; p.maxStreak = Math.max(p.maxStreak, p.streak); p.done++;
     const taban = info ? info.taban : game.hece*10;
-    const pts = Math.round(taban*(1+0.2*(p.streak-1)) + Math.max(0,game.timeLeft)*2);
-    p.score += pts; setBanner((info && info.not ? info.not+" " : "Helal! ") + "+" + pts + " puan", "ok"); beep(880,160);
+    const pts = game.antrenman ? 0 : Math.round(taban*(1+0.2*(p.streak-1)) + Math.max(0,game.timeLeft)*2);
+    p.score += pts;
+    setBanner(game.antrenman ? "Okundu (antrenman: mikrofon kapalı, puan yok)" : (info && info.not ? info.not+" " : "Helal! ") + "+" + pts + " puan", "ok"); beep(880,160);
   }else if(result==="touch"){
     p.lives--; p.streak=0; setBanner("Dudak değdi — bir can gitti", "bad"); beep(160,320);
   }else if(result==="heardlab"){
     p.lives--; p.streak=0; setBanner("Sözünde dudak ünsüzü duyuldu — bir can gitti", "bad"); beep(160,320);
     $("heard").innerHTML = "Duyulan: <b>" + isaretle(mic.text) + "</b>";
+  }else if(result==="misheard"){
+    p.streak=0; setBanner("Mikrofon dudak harfli bir sözcük duydu ama kamera temas görmedi; yanlış duyma olabilir, can gitmedi", "");
+    $("heard").innerHTML = "Duyulan: <b>" + isaretle(mic.text) + "</b>"; beep(400,150);
   }else if(result==="nonsense"){
     p.streak=0; setBanner((info && info.not) || "Anlaşılır bir dize duyulmadı", "bad"); beep(240,200);
   }else{
     p.streak=0; setBanner("Süre doldu — dize kaçtı", "bad"); beep(240,200);
   }
-  game.turns++; game.phase="wait"; game.waitT = (result==="heardlab" || (game.dogac && micKullan())) ? 3.2 : 1.7; renderHud();
+  game.turns++; game.phase="wait"; game.waitT = (result==="heardlab" || result==="misheard" || (game.dogac && micKullan())) ? 3.4 : 1.7; renderHud();
 }
 function dogacBitir(){
   const metin = mic.text, ayak = game.line;
   const r = dogacDegerlendir(metin, ayak);
   micStop();
   $("heard").innerHTML = "Duyulan: <b>" + esc(metin) + "</b>";
-  if(r.dudak){ finishLine("heardlab"); return; }
+  if(r.dudak){
+    const harfler = sade(metin).split("").filter(c => DUDAK.includes(c));
+    const fv = harfler.some(c => c==="f" || c==="v");          // f/v'yi kamera göremez, mikrofona güvenilir
+    if(fv || game.sawClose){ finishLine("heardlab"); return; }
+    finishLine("misheard"); return;                            // b/p/m duyuldu ama kamera dudak teması görmedi
+  }
   if(!r.anlasilir){ finishLine("nonsense"); return; }
   const taban = 80 + (r.ayak?40:0) + (r.olcu===2?40 : r.olcu===1?15 : 0);
   const not = r.hece + " hece" + (r.olcu===2 ? ", ölçü tam" : "") + (r.ayak ? ", ayak tuttu." : ", ayak yok.");
@@ -1009,18 +1033,33 @@ function tickPlay(dt, now, ratio, face, touching){
     if(!face){ setBanner("Yüz görünmüyor — kameraya bak", ""); }
     else{
       game.timeLeft -= dt;
+      game.readT += dt;
       if(!det.demo){
-        const d = Math.abs(ratio - game.prev); game.prev = ratio;
-        if(d > 0.004) game.activity += d;         // ağız hareketi
+        // Hece benzeri döngü sayımı: ağız belirgin açılıp sonra belirgin kapanınca 1 sayılır.
+        // Ağzı açık tutmak ya da yalnızca bir kez açmak döngü saymaz.
+        const A = 0.025;
+        if(!game.cycHigh){
+          game.cycLo = Math.min(game.cycLo, ratio);
+          if(ratio - game.cycLo > A){ game.cycHigh = true; game.cycHi = ratio; }
+        }else{
+          game.cycHi = Math.max(game.cycHi, ratio);
+          if(game.cycHi - ratio > A){ game.cyc++; game.cycHigh = false; game.cycLo = ratio; }
+        }
         game.closedFrames = touching ? game.closedFrames+1 : 0;
+        if(touching) game.sawClose = true;
       }
       let bitti = false;
       if(sesli){
         $("heard").innerHTML = "Duyulan: <b>" + esc(mic.text || "…") + "</b>";
         const n = kelimeler(mic.text).length;
         if(game.dogac){ game.prog = Math.min(1, n/6); bitti = game.finishReq || (n>=3 && now-mic.lastT > 2200); }
-        else { game.prog = eslesme(game.line, mic.text)/0.6; bitti = game.prog>=1; }
-      }else{ game.prog = game.activity/game.target; bitti = game.prog>=1; }
+        else { game.prog = eslesme(game.line, mic.text+" "+mic.alts)/0.5; bitti = game.prog>=1; }
+      }else{
+        // En az hece × 0,15 sn konuşma süresi ve yeterli sayıda hece döngüsü gerekir
+        const minT = game.hece * 0.15;
+        game.prog = Math.min(game.cyc / game.target, game.readT / minT);
+        bitti = game.prog >= 1;
+      }
       if(game.closedFrames >= 2 || game.demoTouch) finishLine("touch");
       else if(bitti){ if(sesli && game.dogac) dogacBitir(); else finishLine("ok"); }
       else if(game.timeLeft <= 0){ if(sesli && game.dogac && kelimeler(mic.text).length>=3) dogacBitir(); else finishLine(sesli && game.dogac ? "nonsense" : "time"); }
@@ -1052,14 +1091,16 @@ function begin(){
   beep(520,60); micStop();
   $("demoBox").classList.toggle("hide", !det.demo);
   $("playCam").classList.toggle("hide", det.demo);
-  setupGame(pending); show("play"); nextTurn();
+  setupGame(pending);
+  game.antrenman = !det.demo && !micKullan();    // söylenen duyulmuyorsa puan verilmez
+  show("play"); nextTurn();
 }
 $("calGo").addEventListener("click", () => {
   if(!det.landmarker || !det.stream){ $("calNote").classList.remove("hide"); $("calNote").textContent = "Kamera hazır değil. İzin verin ya da aşağıdan kamerasız deneme modunu seçin."; return; }
   det.demo=false; begin();
 });
 $("calDemo").addEventListener("click", () => { det.demo=true; stopCamera(); begin(); });
-$("demoRead").addEventListener("click", () => { if(game.phase==="read") game.activity = game.target; });
+$("demoRead").addEventListener("click", () => { if(game.phase==="read"){ game.cyc = game.target; game.readT = 99; } });
 $("demoTouch").addEventListener("click", () => { if(game.phase==="read") game.demoTouch = true; });
 $("quit").addEventListener("click", endGame);
 $("again").addEventListener("click", () => { if(pending) goCal(pending); else show("menu"); });
@@ -1067,12 +1108,15 @@ $("again").addEventListener("click", () => { if(pending) goCal(pending); else sh
 function endGame(){
   game.phase="idle"; micStop(); sus();
   const body=$("endBody"); let html="";
-  const demoNot = "<p class='center sub'>Deneme modunda oynandı; puan tabloya yazılmadı.</p>";
+  const demoNot = game.antrenman
+    ? "<p class='center sub'>Mikrofon kapalı oynandı (antrenman); puan verilmedi ve tabloya yazılmadı.</p>"
+    : "<p class='center sub'>Deneme modunda oynandı; puan tabloya yazılmadı.</p>";
+  const kayitYok = det.demo || game.antrenman;
   if(game.mode==="solo"){
     const p=game.players[0];
     $("endTitle").textContent = p.lives<=0 ? "Canların bitti" : "Tur tamam";
     const badges=[];
-    if(!game.practice && !det.demo){
+    if(!game.practice && !kayitYok){
       if(p.lives===3 && p.done===game.totalTurns) badges.push("Dudak Değmez");
       if(p.maxStreak>=5) badges.push("Seri Ustası");
       if(game.config.level==="usta" && p.done>=5) badges.push("Usta Âşık");
@@ -1080,7 +1124,7 @@ function endGame(){
     }
     html += "<div class='big'>"+p.score+"</div><p class='center sub'>"+p.done+"/"+game.totalTurns+" dize · en uzun seri "+p.maxStreak+"</p>";
     if(badges.length) html += "<div class='badges'>"+badges.map(b=>"<span class='pill gold'>"+b+"</span>").join("")+"</div>";
-    if(det.demo) html += demoNot;
+    if(kayitYok) html += demoNot;
     else if(!game.practice && p.score>0) saveScore(p.name, p.score, LEVEL_NAME[game.config.level]);
   }else{
     const [a,b]=game.players;
@@ -1088,8 +1132,8 @@ function endGame(){
     $("endTitle").textContent = win ? "Kazanan: " + win.name : "Berabere";
     html += "<div class='card'><table><tr><th>Âşık</th><th>Can</th><th>Puan</th></tr>" +
       game.players.map(p=>"<tr><td>"+esc(p.name)+"</td><td>"+Math.max(p.lives,0)+"</td><td>"+p.score+"</td></tr>").join("") + "</table></div>";
-    if(game.mode==="ai" && win===a && !det.demo) html += "<div class='badges'><span class='pill gold'>Makineyi Yendi</span></div>";
-    if(det.demo) html += demoNot;
+    if(game.mode==="ai" && win===a && !kayitYok) html += "<div class='badges'><span class='pill gold'>Makineyi Yendi</span></div>";
+    if(kayitYok) html += demoNot;
     else game.players.forEach(p => { if(!p.isAI && p.score>0) saveScore(p.name, p.score, game.mode==="ai" ? "YZ'ye karşı" : "Atışma"); });
   }
   body.innerHTML = html; show("end");
