@@ -176,7 +176,7 @@ td:last-child,th:last-child{text-align:right}
     <input type="range" id="sens" min="15" max="90" value="35">
   </div>
   <div class="card">
-    <label class="chk"><input type="checkbox" id="micOn" checked> Mikrofonla ses denetimi (puan için gerekli)</label>
+    <label class="chk"><input type="checkbox" id="micOn" checked disabled> Mikrofon açık (zorunlu)</label>
     <p class="sub" id="micInfo" style="margin:4px 0 0">Açınca bir şey söyle; duyulan burada görünür.</p>
     <div class="heard hide" id="micHeard">Duyulan: …</div>
   </div>
@@ -775,10 +775,11 @@ function drawOverlay(touch){
 
 // ---------- Mikrofon: konuşmayı yazıya çevirme (Web Speech API, tr-TR) ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const mic = { on:false, rec:null, active:false, carried:"", text:"", alts:"", carriedAlts:"", lastT:0 };
+const mic = { ready:false, denied:false, on:false, rec:null, active:false, carried:"", text:"", alts:"", carriedAlts:"", lastT:0 };
 function micSpawn(){
   const r = new SR(); r.lang="tr-TR"; r.continuous=true; r.interimResults=true; r.maxAlternatives=3;
   let sessionFinal="", sessionAlts="";
+  r.onaudiostart = () => { mic.ready = true; mic.denied = false; $("micOn").checked = true; };
   r.onresult = e => {
     let fin="", int="", alts="";
     for(let i=0;i<e.results.length;i++){
@@ -793,8 +794,8 @@ function micSpawn(){
   };
   r.onerror = e => {
     if(e.error==="not-allowed" || e.error==="service-not-allowed"){
-      mic.on=false; mic.active=false; $("micOn").checked=false;
-      $("micInfo").textContent="Mikrofon izni verilmedi; ses denetimi kapalı.";
+      mic.active=false; mic.ready=false; mic.denied=true; $("micOn").checked=false;
+      $("micInfo").textContent="Mikrofon izni verilmedi. Oyun mikrofonsuz oynanamaz: adres çubuğundaki simgeden mikrofona izin verip sayfayı yenileyin.";
     }
   };
   r.onend = () => {
@@ -815,8 +816,8 @@ function micStop(){
   if(r){ try{ r.abort(); }catch(e){} }
 }
 function micKullan(){ return mic.on && !!SR && !det.demo; }
-if(!SR){ $("micOn").checked=false; $("micOn").disabled=true; $("micInfo").textContent="Bu tarayıcı konuşma tanımayı desteklemiyor (Chrome önerilir). Oyun antrenman modunda oynanır: puan verilmez."; }
-else { mic.on = true; $("micHeard").classList.remove("hide"); }
+if(!SR){ $("micOn").checked=false; $("micInfo").textContent="Bu tarayıcı konuşma tanımayı desteklemiyor. Oyun yalnızca Chrome'da oynanabilir."; }
+else { mic.on = true; $("micHeard").classList.remove("hide"); $("micInfo").textContent="Mikrofon izni istenecek. Bir şey söyle; duyulan aşağıda görünür. İnternet gerekir."; }
 $("micOn").addEventListener("change", e => {
   mic.on = e.target.checked;
   $("micHeard").classList.toggle("hide", !mic.on);
@@ -1096,6 +1097,14 @@ function begin(){
   show("play"); nextTurn();
 }
 $("calGo").addEventListener("click", () => {
+  if(!SR){ $("micInfo").textContent = "Bu tarayıcı konuşma tanımayı desteklemiyor. Oyunu Chrome'da açın."; return; }
+  if(!mic.ready){
+    $("micInfo").textContent = mic.denied
+      ? "Mikrofon izni verilmedi. Adres çubuğundaki simgeden mikrofona izin verip sayfayı yenileyin."
+      : "Mikrofon henüz hazır değil. İzin penceresi çıktıysa İzin ver'e basın, sonra bir şey söyleyip tekrar deneyin.";
+    if(!mic.denied) micStart();
+    return;
+  }
   if(!det.landmarker || !det.stream){ $("calNote").classList.remove("hide"); $("calNote").textContent = "Kamera hazır değil. İzin verin ya da aşağıdan kamerasız deneme modunu seçin."; return; }
   det.demo=false; begin();
 });
