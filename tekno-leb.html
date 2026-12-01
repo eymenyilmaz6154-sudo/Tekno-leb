@@ -130,18 +130,15 @@ td:last-child,th:last-child{text-align:right}
   <h2>Tekno Âşık'a karşı</h2>
   <label for="aiName">Adın</label>
   <input type="text" id="aiName" maxlength="16" placeholder="Âşık adı">
-  <label>Rakibin ustalığı</label>
-  <div class="seg" id="aiSeg">
-    <button data-v="cirak" class="sel">Çırak<br><small>sık yanılır</small></button>
-    <button data-v="kalfa">Kalfa<br><small>ara sıra</small></button>
-    <button data-v="usta">Usta<br><small>nadiren</small></button>
+  <label>Zorluk</label>
+  <div class="seg" id="aiZorSeg">
+    <button data-v="kolay" class="sel">Kolay<br><small>hazır dize</small></button>
+    <button data-v="orta">Orta<br><small>anahtar sözcük</small></button>
+    <button data-v="zor">Zor<br><small>sözcük + 11 hece</small></button>
   </div>
-  <label>Söyleyiş</label>
-  <div class="seg" id="aiStyleSeg">
-    <button data-v="hazir" class="sel">Hazır dize<br><small>ekrandakini oku</small></button>
-    <button data-v="dogac">Doğaçlama<br><small>kendi dizeni söyle</small></button>
-  </div>
-  <div class="card sub">Sırayla söylenir, beşer tur. Senin sıranda dizeyi dudak değdirmeden oku; doğaçlamada sana bir ayak verilir, kendi dizeni söylersin (mikrofon açık olmalı) ve Tekno Âşık aynı ayakla cevap verir. Tekno Âşık'ın sırasında onun dizesini sen denetle: dizede b, p, m, f, v varsa “Dudak değdi!” de. Yakalarsan o can kaybeder; kaçırırsan ya da yanlış itiraz edersen sen kaybedersin.</div>
+  <div class="card sub" id="aiZorInfo"></div>
+  <label class="chk"><input type="checkbox" id="sazOn" checked> Tekno Âşık söylerken saz eşliği</label>
+  <div class="card sub">Sırayla söylenir, beşer tur. Tekno Âşık'ın sırasında onun dizesini sen denetle: dizede b, p, m, f, v varsa “Dudak değdi!” de. Yakalarsan o can kaybeder; kaçırırsan ya da yanlış itiraz edersen sen kaybedersin.</div>
   <button class="primary" id="aiGo">Kamerayı hazırla</button>
   <button class="ghost" data-go="menu">Geri</button>
 </section>
@@ -692,8 +689,14 @@ function seg(id, cb){
   }));
   return () => val;
 }
-const getAiStyle = seg("aiStyleSeg");
-const getLevel = seg("levelSeg"), getDuel = seg("duelSeg"), getAi = seg("aiSeg"), getOlcu = seg("olcuSeg", renderAtolye);
+const ZORLUK = {
+  kolay: { style:"hazir", level:"cirak", bilgi:"Ekranda hazır bir dize çıkar; onu dudak değdirmeden sesli okursun. Tekno Âşık sık yanılır." },
+  orta:  { style:"dogac", level:"kalfa", bilgi:"Ekranda bir anahtar sözcük çıkar; o sözcüğün geçtiği cümleyi kendin uydurup söylersin. Cümlende b, p, m, f, v duyulursa yanarsın. Hece serbest, süre 22 saniye." },
+  zor:   { style:"dogac", level:"usta",  bilgi:"Orta gibi, ama cümle 11 heceli olmalı (10–12 kabul) ve süre 15 saniye. Tekno Âşık nadiren yanılır." }
+};
+const getAiZor = seg("aiZorSeg", v => { $("aiZorInfo").textContent = ZORLUK[v].bilgi; });
+$("aiZorInfo").textContent = ZORLUK.kolay.bilgi;
+const getLevel = seg("levelSeg"), getDuel = seg("duelSeg"), getOlcu = seg("olcuSeg", renderAtolye);
 $("sozluk").innerHTML = Object.keys(SOZLUK).map(k => "<span>"+esc(k)+" → <i>"+esc(SOZLUK[k])+"</i></span>").join("");
 
 // ---------- Dudak algılayıcı (MediaPipe Face Landmarker) ----------
@@ -836,8 +839,59 @@ function beep(freq, ms){
     o.start(); o.stop(actx.currentTime+ms/1000);
   }catch(e){}
 }
-function seslendir(t){ try{ const u=new SpeechSynthesisUtterance(t); u.lang="tr-TR"; u.rate=0.95; speechSynthesis.cancel(); speechSynthesis.speak(u); }catch(e){} }
-function sus(){ try{ speechSynthesis.cancel(); }catch(e){} }
+function seslendir(t, bitince){
+  try{ const u=new SpeechSynthesisUtterance(t); u.lang="tr-TR"; u.rate=0.9;
+       if(bitince) u.onend = bitince; speechSynthesis.cancel(); speechSynthesis.speak(u); }catch(e){ if(bitince) bitince(); }
+}
+function sus(){ try{ speechSynthesis.cancel(); }catch(e){} sazDur(); }
+
+// ---------- Saz eşliği: telli çalgı sesi kodla üretilir (Karplus-Strong yöntemi) ----------
+// Gerçek bir kayıt kullanılmaz; ezgi bu oyun için yazılmış kısa, özgün bir motiftir.
+const saz = { kaynaklar:[], ana:null, tampon:{} };
+function sazCtx(){ actx = actx || new (window.AudioContext||window.webkitAudioContext)(); return actx; }
+function sazTel(frekans, saniye){
+  const ctx = sazCtx(), anahtar = frekans.toFixed(1) + "_" + saniye;
+  if(saz.tampon[anahtar]) return saz.tampon[anahtar];
+  const sr = ctx.sampleRate, boy = Math.floor(sr*saniye), N = Math.max(2, Math.round(sr/frekans));
+  const b = ctx.createBuffer(1, boy, sr), d = b.getChannelData(0), halka = new Float32Array(N);
+  for(let i=0;i<N;i++) halka[i] = Math.random()*2 - 1;          // tele vurulan tezene: kısa gürültü
+  let k = 0;
+  for(let i=0;i<boy;i++){                                         // telin titreşimi: ortalama al, yavaşça sönümle
+    const a = halka[k], c = halka[(k+1)%N];
+    d[i] = a; halka[k] = 0.996 * 0.5 * (a + c); k = (k+1) % N;
+  }
+  return (saz.tampon[anahtar] = b);
+}
+function sazVur(frekans, zaman, saniye, guc){
+  const ctx = sazCtx(), kaynak = ctx.createBufferSource(), g = ctx.createGain();
+  kaynak.buffer = sazTel(frekans, saniye); g.gain.value = guc;
+  kaynak.connect(g); g.connect(saz.ana); kaynak.start(zaman); saz.kaynaklar.push(kaynak);
+}
+// Uşşak dizisine yakın sesler: La, Si (koma bemol), Do, Re, Mi; dem için alt La
+const SAZ_MOTIF = [[293.7,.32],[261.6,.32],[239.9,.32],[220,.64],[239.9,.32],[261.6,.32],[293.7,.64],
+                   [329.6,.32],[293.7,.32],[261.6,.32],[239.9,.32],[220,.96]];
+function sazCal(saniye){
+  if(!$("sazOn").checked) return;
+  try{
+    const ctx = sazCtx(); sazDur();
+    saz.ana = ctx.createGain(); saz.ana.connect(ctx.destination);
+    const t0 = ctx.currentTime + 0.05, son = t0 + saniye;
+    saz.ana.gain.setValueAtTime(0.14, t0);
+    saz.ana.gain.setValueAtTime(0.14, son - 0.6);
+    saz.ana.gain.linearRampToValueAtTime(0.0001, son);
+    let t = t0, i = 0;
+    while(t < son){
+      const [f, sure] = SAZ_MOTIF[i % SAZ_MOTIF.length];
+      sazVur(f, t, 1.2, 1);
+      if(i % 2 === 0) sazVur(110, t, 1.6, 0.55);                 // dem teli
+      t += sure; i++;
+    }
+  }catch(e){}
+}
+function sazDur(){
+  saz.kaynaklar.forEach(k => { try{ k.stop(); }catch(e){} }); saz.kaynaklar = [];
+  if(saz.ana){ try{ saz.ana.disconnect(); }catch(e){} saz.ana = null; }
+}
 
 // ---------- Oyun durumu ----------
 const game = { phase:"idle", mode:"solo", players:[], turns:0, totalTurns:0, queue:[], line:"", hece:0, dogac:false,
@@ -889,10 +943,10 @@ function nextTurn(){
   game.dogac = dogac;
   game.hece = dogac ? 11 : heceSay(item);
   game.target = Math.max(2, Math.round(game.hece * 0.5));   // mikrofonsuz: gereken hece benzeri açılıp kapanma sayısı
-  game.timeMax = dogac ? 22 : game.hece*0.7 + (sesli ? 7 : 4);
+  game.timeMax = dogac ? (game.config.zorluk==="zor" ? 15 : 22) : game.hece*0.7 + (sesli ? 7 : 4);
   game.timeLeft = game.timeMax; game.activity = 0; game.cyc = 0; game.sawClose = false; game.cycHigh = false; game.cycLo = 1; game.cycHi = 0; game.readT = 0; game.armT = 0; game.closedFrames = 0; game.prev = null;
-  $("dize").innerHTML = dogac ? "Ayak: <b style='color:var(--gold);margin-left:8px'>" + esc(item) + "</b>" : esc(item);
-  $("tag").textContent = dogac ? "Bu sözcüğün geçtiği 11'li bir dize söyle" : game.hece + " hece";
+  $("dize").innerHTML = dogac ? (game.mode==="ai" ? "Anahtar sözcük:" : "Ayak:") + " <b style='color:var(--gold);margin-left:8px'>" + esc(item) + "</b>" : esc(item);
+  $("tag").textContent = dogac ? (game.config.zorluk==="orta" ? "Bu sözcüğün geçtiği bir cümle söyle (b, p, m, f, v olmasın)" : "Bu sözcüğün geçtiği 11'li bir dize söyle") : game.hece + " hece";
   $("readLbl").textContent = sesli ? (dogac ? "Söylenen" : "Dizeyle eşleşme") : "Okuma";
   if(sesli){ $("heard").classList.remove("hide"); $("heard").innerHTML="Duyulan: …"; if(dogac) $("finishBtn").classList.remove("hide"); micStart(); }
   const ad = game.mode==="solo" ? "" : "Sıra " + cur().name + "'de — ";
@@ -927,6 +981,8 @@ function finishLine(result, info){
   }else if(result==="heardlab"){
     p.lives--; p.streak=0; setBanner("Sözünde dudak ünsüzü duyuldu — bir can gitti", "bad"); beep(160,320);
     $("heard").innerHTML = "Duyulan: <b>" + isaretle(mic.text) + "</b>";
+  }else if(result==="olcu"){
+    p.streak=0; setBanner(info.not, "bad"); beep(240,200);
   }else if(result==="misheard"){
     p.streak=0; setBanner("Mikrofon dudak harfli bir sözcük duydu ama kamera temas görmedi; yanlış duyma olabilir, can gitmedi", "");
     $("heard").innerHTML = "Duyulan: <b>" + isaretle(mic.text) + "</b>"; beep(400,150);
@@ -942,6 +998,8 @@ function dogacBitir(){
   const r = dogacDegerlendir(metin, ayak);
   micStop();
   $("heard").innerHTML = "Duyulan: <b>" + esc(metin) + "</b>";
+  const aiDogac = game.mode==="ai" && game.config.style==="dogac";
+  if(r.dudak && aiDogac){ finishLine("heardlab"); return; }   // Orta/Zor: söylenen cümlede dudak harfi duyulursa yanar
   if(r.dudak){
     const harfler = sade(metin).split("").filter(c => DUDAK.includes(c));
     const fv = harfler.some(c => c==="f" || c==="v");          // f/v'yi kamera göremez, mikrofona güvenilir
@@ -949,6 +1007,7 @@ function dogacBitir(){
     finishLine("misheard"); return;                            // b/p/m duyuldu ama kamera dudak teması görmedi
   }
   if(!r.anlasilir){ finishLine("nonsense"); return; }
+  if(game.config.zorluk==="zor" && r.olcu===0){ finishLine("olcu", { not: "Ölçü tutmadı: " + r.hece + " hece, 10–12 olmalı" }); return; }
   const taban = 80 + (r.ayak?40:0) + (r.olcu===2?40 : r.olcu===1?15 : 0);
   const not = r.hece + " hece" + (r.olcu===2 ? ", ölçü tam" : "") + (r.ayak ? ", ayak tuttu." : ", ayak yok.");
   finishLine("ok", { taban, not });
@@ -964,7 +1023,10 @@ function startJudge(item){
   $("readLbl").textContent = "Okuma";
   setBanner("Dize lebdeğmez mi? Karar ver.", "");
   $("judgeBox").classList.remove("hide");
-  seslendir(item); renderHud();
+  const okumaSuresi = heceSay(item) * 0.32 + 2.2;   // giriş + okuma süresi tahmini
+  sazCal(okumaSuresi + 1.2);
+  setTimeout(() => { if(game.phase === "judge") seslendir(item); }, 1100);
+  renderHud();
 }
 function judge(cevap){
   if(game.phase!=="judge") return;
@@ -1084,7 +1146,7 @@ async function goCal(cfg){
   await startCamera();
 }
 $("soloGo").addEventListener("click", () => goCal({ mode:"solo", level:getLevel(), name: $("soloName").value.trim() || "Âşık" }));
-$("aiGo").addEventListener("click", () => goCal({ mode:"ai", level:getAi(), style:getAiStyle(), name: $("aiName").value.trim() || "Âşık" }));
+$("aiGo").addEventListener("click", () => goCal({ mode:"ai", zorluk:getAiZor(), level:ZORLUK[getAiZor()].level, style:ZORLUK[getAiZor()].style, name: $("aiName").value.trim() || "Âşık" }));
 $("duelGo").addEventListener("click", () => goCal({ mode:"duel", style:getDuel(), names:[ $("p1").value.trim()||"1. âşık", $("p2").value.trim()||"2. âşık" ] }));
 $("calBtn").addEventListener("click", () => { if(det.face) calSamples=[]; });
 $("sens").addEventListener("input", e => { det.thr = e.target.value/1000; });
@@ -1143,7 +1205,7 @@ function endGame(){
       game.players.map(p=>"<tr><td>"+esc(p.name)+"</td><td>"+Math.max(p.lives,0)+"</td><td>"+p.score+"</td></tr>").join("") + "</table></div>";
     if(game.mode==="ai" && win===a && !kayitYok) html += "<div class='badges'><span class='pill gold'>Makineyi Yendi</span></div>";
     if(kayitYok) html += demoNot;
-    else game.players.forEach(p => { if(!p.isAI && p.score>0) saveScore(p.name, p.score, game.mode==="ai" ? "YZ'ye karşı" : "Atışma"); });
+    else game.players.forEach(p => { if(!p.isAI && p.score>0) saveScore(p.name, p.score, game.mode==="ai" ? "Tekno Âşık · " + ({kolay:"Kolay",orta:"Orta",zor:"Zor"}[game.config.zorluk]||"") : "Atışma"); });
   }
   body.innerHTML = html; show("end");
 }
